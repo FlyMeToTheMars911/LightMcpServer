@@ -1,0 +1,8 @@
+/dist/
+/target/
+/config/routes.properties
+/config/server.env
+/.idea/
+/.vscode/
+*.class
+*.log

@@ -1,0 +1,3 @@
+# Format: incoming path = upstream MCP URL
+/mcp = http://127.0.0.1:9000/mcp
+# /search/mcp = https://upstream.example.com/mcp
