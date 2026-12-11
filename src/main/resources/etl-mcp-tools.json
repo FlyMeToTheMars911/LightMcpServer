@@ -1,0 +1,125 @@
+{
+  "outputSchema": {
+    "type": "object",
+    "required": [
+      "error_no",
+      "status",
+      "data"
+    ],
+    "properties": {
+      "error_no": {
+        "type": "integer",
+        "const": 0
+      },
+      "error_info": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "error_code": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "request_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "OK",
+          "EMPTY",
+          "PARTIAL"
+        ]
+      },
+      "warnings": {
+        "type": "array"
+      },
+      "data": {
+        "type": "object"
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "queryMcpLineageObjects",
+      "description": "查找任务、表或文件的可见候选。TASK 用 etl_task_id 或 task_name 二选一，TABLE/FILE 用 node_id 或 table_name 二选一。返回后续查询所需的编号和同名消歧结果。",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "object_type"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "object_type": {"type": "string", "enum": ["TASK", "TABLE", "FILE"], "description": "查询对象类型。"},
+          "etl_task_id": {"type": "string", "description": "平台完整任务编号。", "minLength": 1, "maxLength": 100},
+          "task_name": {"type": "string", "description": "任务名称，精确匹配。", "minLength": 1, "maxLength": 256},
+          "group_id": {"type": "string", "description": "按任务名称查询时的任务组。", "minLength": 1, "maxLength": 128},
+          "node_id": {"type": "string", "description": "十进制字符串形式的血缘节点号。", "minLength": 1, "maxLength": 19, "pattern": "^[1-9][0-9]{0,18}$"},
+          "table_name": {"type": "string", "description": "表名或文件逻辑名。目录定位支持规范的限定表名。", "minLength": 1, "maxLength": 256},
+          "database_name": {"type": "string", "description": "库名或文件命名空间。", "minLength": 1, "maxLength": 128},
+          "datasource_name": {"type": "string", "description": "平台数据源名称。", "minLength": 1, "maxLength": 128},
+          "schema_name": {"type": "string", "description": "可选模式名，用于核实目录对象。", "minLength": 1, "maxLength": 128},
+          "page_no": {"type": "integer", "description": "页号，从 1 开始。", "minimum": 1, "maximum": 2147483647, "default": 1},
+          "page_size": {"type": "integer", "description": "每页候选数。", "minimum": 1, "maximum": 50, "default": 20}
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "getMcpLineageObjectDetail",
+      "description": "读取任务的保存流程、输入输出和血缘字段映射，或者读取表/文件的字段清单。TASK 用 etl_task_id，FILE 用 node_id，TABLE 用 node_id 或 datasource_name 和 table_name。",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "object_type"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "object_type": {"type": "string", "enum": ["TASK", "TABLE", "FILE"], "description": "查询对象类型。"},
+          "etl_task_id": {"type": "string", "description": "平台完整任务编号。", "minLength": 1, "maxLength": 100},
+          "node_id": {"type": "string", "description": "十进制字符串形式的血缘节点号。", "minLength": 1, "maxLength": 19, "pattern": "^[1-9][0-9]{0,18}$"},
+          "datasource_name": {"type": "string", "description": "平台数据源名称。", "minLength": 1, "maxLength": 128},
+          "table_name": {"type": "string", "description": "表名或文件逻辑名。目录定位支持规范的限定表名。", "minLength": 1, "maxLength": 256},
+          "schema_name": {"type": "string", "description": "可选模式名，用于核实目录对象。", "minLength": 1, "maxLength": 128},
+          "page_no": {"type": "integer", "description": "页号，从 1 开始。", "minimum": 1, "maximum": 2147483647, "default": 1},
+          "page_size": {"type": "integer", "description": "每页字段数。TASK 不使用分页。", "minimum": 1, "maximum": 100, "default": 50}
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "traceMcpLineage",
+      "description": "从已采集节点按方向查询可见血缘。支持表、文件、字段和已采集任务节点，返回有向节点和边、深度边界与字段覆盖。",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "node_id",
+          "direction"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "node_id": {"type": "string", "description": "十进制字符串形式的血缘节点号。", "minLength": 1, "maxLength": 19, "pattern": "^[1-9][0-9]{0,18}$"},
+          "direction": {"type": "string", "enum": ["UPSTREAM", "DOWNSTREAM"], "description": "查询上游或下游。"},
+          "max_depth": {"type": "integer", "description": "原始关系跳数。", "minimum": 1, "maximum": 10, "default": 3},
+          "include_temp_tables": {"type": "boolean", "default": true, "description": "是否展示已授权的原始临时表。"}
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

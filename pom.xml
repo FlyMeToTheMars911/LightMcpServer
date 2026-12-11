@@ -12,9 +12,9 @@
 
     <groupId>io.github.lightmcp</groupId>
     <artifactId>light-mcp-server</artifactId>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
     <name>LightMcpServer</name>
-    <description>Streamable HTTP proxy for upstream MCP servers</description>
+    <description>Streamable HTTP proxy with an optional ETL lineage adapter</description>
 
     <properties>
         <java.version>17</java.version>

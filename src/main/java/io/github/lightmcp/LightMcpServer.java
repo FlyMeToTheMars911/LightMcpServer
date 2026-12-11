@@ -76,6 +76,11 @@ public class LightMcpServer {
     private static final int MIN_POSITIVE_VALUE = 1;
     private static final int INVALID_TARGET_PORT = 0;
     private static final String ROUTES_PROPERTY = "MCP_ROUTES_FILE";
+    private static final String ETL_BASE_PROPERTY = "MCP_ETL_BASE_URL";
+    private static final String ETL_PATH_PROPERTY = "MCP_ETL_PATH";
+    private static final String ETL_AUTH_PROPERTY = "MCP_ETL_AUTH_REQUIRED";
+    private static final String ETL_TOKEN_PROPERTY = "MCP_ETL_TOKEN";
+    private static final String DEFAULT_ETL_PATH = "/etl/mcp";
 
     public static void main(String[] args) {
         WebServerApplicationContext context = (WebServerApplicationContext) SpringApplication.run(LightMcpServer.class, args);
@@ -92,11 +97,12 @@ public class LightMcpServer {
      */
     @Bean("webFluxStreamableServerRouterFunction")
     RouterFunction<ServerResponse> proxyRouter(Environment environment) throws IOException {
-        String routesFile = environment.getRequiredProperty(ROUTES_PROPERTY);
-        if (routesFile.isBlank()) {
-            throw new IllegalArgumentException(ROUTES_PROPERTY + " is required");
+        String routesFile = environment.getProperty(ROUTES_PROPERTY, "");
+        Map<String, URI> routes = routesFile.isBlank() ? Map.of() : loadRoutes(Path.of(routesFile));
+        String etlBaseUrl = environment.getProperty(ETL_BASE_PROPERTY, "").trim();
+        if (routes.isEmpty() && etlBaseUrl.isEmpty()) {
+            throw new IllegalArgumentException("Configure at least one MCP route or " + ETL_BASE_PROPERTY);
         }
-        Map<String, URI> routes = loadRoutes(Path.of(routesFile));
         int connectTimeoutMs = positiveInt(environment, "MCP_CONNECT_TIMEOUT_MS", 5000);
         Duration headerTimeout = Duration.ofMillis(positiveInt(environment, "MCP_HEADER_TIMEOUT_MS", 30000));
         Semaphore slots = new Semaphore(positiveInt(environment, "MCP_MAX_CONCURRENT_REQUESTS", 64));
@@ -110,16 +116,31 @@ public class LightMcpServer {
                 .allowedOrigins(readOrigins(environment))
                 .build();
 
+        String etlPath = etlBaseUrl.isEmpty() ? null : environment.getProperty(ETL_PATH_PROPERTY, DEFAULT_ETL_PATH);
+        EtlMcpAdapter etlAdapter = null;
+        if (etlPath != null) {
+            validateRoutePath(etlPath);
+            if (routes.containsKey(etlPath)) {
+                throw new IllegalArgumentException("ETL MCP path conflicts with a proxy route: " + etlPath);
+            }
+            boolean authRequired = etlAuthRequired(environment);
+            URI baseUri = parseHttpTarget(etlBaseUrl, ETL_BASE_PROPERTY, false);
+            etlAdapter = new EtlMcpAdapter(baseUri, authRequired, environment.getProperty(ETL_TOKEN_PROPERTY), upstream);
+            LOGGER.info("ETL MCP endpoint enabled at {} (authentication required: {})", etlPath, authRequired);
+        }
+        EtlMcpAdapter adapter = etlAdapter;
         LOGGER.info("Loaded {} MCP route(s)", routes.size());
         return RouterFunctions.route(RequestPredicates.all(),
-                request -> handle(request, routes, validator, upstream, headerTimeout, slots));
+                request -> handle(request, routes, validator, upstream, headerTimeout, slots, etlPath, adapter));
     }
 
     private static Mono<ServerResponse> handle(ServerRequest request, Map<String, URI> routes,
-            ServerHttpHeaderValidator validator, ExchangeFunction upstream, Duration headerTimeout, Semaphore slots) {
+            ServerHttpHeaderValidator validator, ExchangeFunction upstream, Duration headerTimeout, Semaphore slots,
+            String etlPath, EtlMcpAdapter etlAdapter) {
         String path = request.uri().getRawPath();
         URI target = routes.get(path);
-        if (target == null) {
+        boolean etlRequest = path.equals(etlPath);
+        if (target == null && !etlRequest) {
             return reply(HttpStatus.NOT_FOUND, "Unknown MCP route");
         }
 
@@ -142,6 +163,15 @@ public class LightMcpServer {
             });
         } catch (ServerTransportSecurityException e) {
             return ServerResponse.status(e.getStatusCode()).contentType(MediaType.TEXT_PLAIN).bodyValue(e.getMessage());
+        }
+
+        if (etlRequest) {
+            return Mono.defer(() -> {
+                if (!slots.tryAcquire()) {
+                    return reply(HttpStatus.SERVICE_UNAVAILABLE, "Service busy");
+                }
+                return Mono.defer(() -> etlAdapter.handle(request)).doFinally(signal -> slots.release());
+            });
         }
 
         if (!METHODS.contains(request.method())) {
@@ -259,28 +289,42 @@ public class LightMcpServer {
         try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
             properties.load(reader);
         }
-        if (properties.isEmpty()) {
-            throw new IllegalArgumentException(ROUTES_PROPERTY + " must define at least one route");
-        }
         Map<String, URI> routes = new HashMap<>();
         for (String path : properties.stringPropertyNames()) {
-            URI route = URI.create(path);
-            if (!path.startsWith("/") || !path.equals(route.getRawPath())) {
-                throw new IllegalArgumentException("Invalid MCP route path: " + path);
-            }
-            try {
-                URI target = URI.create(properties.getProperty(path).trim());
-                String scheme = target.getScheme();
-                if (scheme == null || !HTTP_SCHEMES.contains(scheme.toLowerCase(Locale.ROOT))
-                        || target.getHost() == null || target.getRawUserInfo() != null || target.getRawFragment() != null
-                        || target.getPort() == INVALID_TARGET_PORT || target.getPort() > MAX_PORT) {
-                    throw new IllegalArgumentException();
-                }
-                routes.put(path, target);
-            } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("Expected an absolute HTTP(S) URL for route " + path);
-            }
+            validateRoutePath(path);
+            routes.put(path, parseHttpTarget(properties.getProperty(path).trim(), "route " + path, true));
         }
         return Map.copyOf(routes);
+    }
+
+    private static void validateRoutePath(String path) {
+        URI route = URI.create(path);
+        if (!path.startsWith("/") || !path.equals(route.getRawPath())) {
+            throw new IllegalArgumentException("Invalid MCP route path: " + path);
+        }
+    }
+
+    private static URI parseHttpTarget(String value, String setting, boolean allowQuery) {
+        try {
+            URI target = URI.create(value);
+            String scheme = target.getScheme();
+            if (scheme != null && HTTP_SCHEMES.contains(scheme.toLowerCase(Locale.ROOT))
+                    && target.getHost() != null && target.getRawUserInfo() == null && target.getRawFragment() == null
+                    && (allowQuery || target.getRawQuery() == null)
+                    && target.getPort() != INVALID_TARGET_PORT && target.getPort() <= MAX_PORT) {
+                return target;
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Report only the setting name, which can be safely logged.
+        }
+        throw new IllegalArgumentException("Expected an absolute HTTP(S) URL for " + setting);
+    }
+
+    private static boolean etlAuthRequired(Environment environment) {
+        return switch (environment.getProperty(ETL_AUTH_PROPERTY, "true").trim().toLowerCase(Locale.ROOT)) {
+            case "true" -> true;
+            case "false" -> false;
+            default -> throw new IllegalArgumentException(ETL_AUTH_PROPERTY + " must be true or false");
+        };
     }
 }
